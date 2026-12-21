@@ -51,7 +51,14 @@ const tripSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+tripSchema.pre('validate', function validateDateOrder() {
+  if (this.startDate && this.endDate && this.endDate < this.startDate) {
+    this.invalidate('endDate', 'End date must be on or after start date');
+  }
+});
+
 tripSchema.pre('save', function recomputeTotal(next) {
+  this.tags = this.tags.map((tag) => tag.trim()).filter(Boolean);
   this.totalEstimatedCostINR = calculateTotalCost(this.days);
   next();
 });
