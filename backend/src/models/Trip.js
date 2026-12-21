@@ -57,10 +57,9 @@ tripSchema.pre('validate', function validateDateOrder() {
   }
 });
 
-tripSchema.pre('save', function recomputeTotal(next) {
-  this.tags = this.tags.map((tag) => tag.trim()).filter(Boolean);
+tripSchema.pre('save', function recomputeTotal() {
+  this.tags = (this.tags || []).map((tag) => tag.trim()).filter(Boolean);
   this.totalEstimatedCostINR = calculateTotalCost(this.days);
-  next();
 });
 
 module.exports = mongoose.model('Trip', tripSchema);
