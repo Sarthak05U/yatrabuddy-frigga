@@ -96,6 +96,21 @@ function isModelUnavailable(err) {
   return status === 503 || msg.includes('unavailable') || msg.includes('high demand');
 }
 
+function isModelDeprecatedOrNotFound(err) {
+  const status = err?.status || err?.statusCode;
+  const msg = String(err?.message || '').toLowerCase();
+  return (
+    status === 404 ||
+    msg.includes('not_found') ||
+    msg.includes('no longer available') ||
+    msg.includes('deprecated')
+  );
+}
+
+function shouldFallbackModel(err) {
+  return isModelUnavailable(err) || isModelDeprecatedOrNotFound(err);
+}
+
 function mapGeminiError(err, model = env.geminiModel) {
   if (err instanceof AppError) return err;
 
@@ -180,9 +195,11 @@ async function generateItinerary({ destination, daysCount, budgetINR, tags = [] 
           rawText = response?.text;
           break;
         } catch (err) {
-          if (hasFallback && isModelUnavailable(err)) {
+          if (hasFallback && shouldFallbackModel(err)) {
             if (env.nodeEnv !== 'test') {
-              console.warn(`[AI] ${model} returned 503/unavailable; falling back to ${candidateModels[i + 1]}`);
+              console.warn(
+                `[AI] ${model} failed (${err?.status || err?.statusCode || 'error'}); falling back to ${candidateModels[i + 1]}`
+              );
             }
             continue;
           }
