@@ -3,8 +3,13 @@ const env = require('../config/env');
 const { AppError } = require('../middleware/errorMiddleware');
 const { aiItinerarySchema } = require('../schemas/tripSchemas');
 
-const AI_TIMEOUT_MS = 60000;
+const AI_TIMEOUT_MS = 25000;
 const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const SECONDARY_FALLBACK_MODEL = process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.8-flash';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function buildItineraryPrompt({ destination, daysCount, budgetINR, tags = [] }) {
   const tagsLine = tags.length > 0 ? tags.join(', ') : 'general sightseeing, local food';
@@ -24,7 +29,7 @@ Return strictly valid JSON with NO markdown and NO extra commentary, matching th
           "timeSlot": "09:00 AM",
           "title": "Specific place or activity",
           "location": "Area or landmark",
-          Use only one allowed mode value: "rail", "road", "walk", "transit", or "other". Do NOT use "flight", "train", "bus", "car", "auto", "cab", or "ferry" (map trains to "rail"; cars/cabs/autos to "road"; flights/buses/ferries/metro to "transit").,
+          "mode": "rail | road | walk | transit | other",
           "estimatedCostINR": 500,
           "notes": "Brief practical tip"
         }
@@ -36,7 +41,7 @@ Return strictly valid JSON with NO markdown and NO extra commentary, matching th
 Rules:
 - Include exactly ${daysCount} days numbered 1 through ${daysCount}.
 - Include 3 to 5 realistic activities per day.
-- Use only one allowed mode value: "rail", "road", "walk", "transit", or "other".
+- Use only one allowed mode value: "rail", "road", "walk", "transit", or "other". Do NOT use "flight", "train", "bus", "car", "auto", "cab", or "ferry" (map trains to "rail"; cars/cabs/autos to "road"; flights/buses/ferries/metro to "transit").
 - Keep estimatedCostINR non-negative integers in INR and keep the overall trip reasonably close to INR ${budgetINR}.`;
 }
 
@@ -47,6 +52,7 @@ function stripCodeFences(rawText) {
     .replace(/\s*```$/, '')
     .trim();
 }
+
 const ALLOWED_MODES = new Set(['rail', 'road', 'walk', 'transit', 'other']);
 
 const MODE_SYNONYMS = {
@@ -135,6 +141,7 @@ function parseAndValidateItinerary(rawText) {
   } catch {
     throw new AppError(502, 'AI_INVALID_RESPONSE', 'AI returned malformed JSON. Please retry or create a manual trip.');
   }
+
   const normalized = normalizeItineraryModes(parsed);
   const validation = aiItinerarySchema.safeParse(normalized);
   if (!validation.success) {
@@ -238,48 +245,68 @@ async function generateItinerary({ destination, daysCount, budgetINR, tags = [] 
       activeModel = 'custom-mock';
       rawText = await withTimeout(options.generateRaw(prompt), timeoutMs);
     } else {
-      const candidateModels = [...new Set([activeModel, FALLBACK_MODEL])];
+      const candidateModels = [
+        ...new Set([activeModel, FALLBACK_MODEL, SECONDARY_FALLBACK_MODEL].filter(Boolean)),
+      ];
       const ai = new GoogleGenAI({ apiKey: env.geminiApiKey });
+      let gotResponse = false;
 
       for (let i = 0; i < candidateModels.length; i += 1) {
         const model = candidateModels[i];
         activeModel = model;
-        const hasFallback = i < candidateModels.length - 1;
+        const hasNextModel = i < candidateModels.length - 1;
+        const maxAttempts = 2; // 1 initial try + 1 quick retry on 503
 
-        try {
-          const startedAt = Date.now();
-          const config = {
-            responseMimeType: 'application/json',
-            ...(model.startsWith('gemini-3.8-flash')
-              ? { thinkingConfig: { thinkingLevel: 'LOW' } }
-              : {}),
-          };
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          try {
+            const startedAt = Date.now();
+            const config = {
+              responseMimeType: 'application/json',
+              ...(model.startsWith('gemini-3.8-flash')
+                ? { thinkingConfig: { thinkingLevel: 'LOW' } }
+                : {}),
+            };
 
-          const response = await withTimeout(
-            ai.models.generateContent({
-              model,
-              contents: prompt,
-              config,
-            }),
-            timeoutMs
-          );
+            const response = await withTimeout(
+              ai.models.generateContent({
+                model,
+                contents: prompt,
+                config,
+              }),
+              timeoutMs
+            );
 
-          if (env.nodeEnv !== 'test') {
-            console.log(`[AI] ${model} responded in ${Date.now() - startedAt}ms`);
-          }
-
-          rawText = response?.text;
-          break;
-        } catch (err) {
-          if (hasFallback && shouldFallbackModel(err)) {
             if (env.nodeEnv !== 'test') {
-              console.warn(
-                `[AI] ${model} failed (${err?.status || err?.statusCode || 'error'}); falling back to ${candidateModels[i + 1]}`
-              );
+              console.log(`[AI] ${model} responded in ${Date.now() - startedAt}ms (attempt ${attempt})`);
             }
-            continue;
+
+            rawText = response?.text;
+            gotResponse = true;
+            break;
+          } catch (err) {
+            if (attempt < maxAttempts && isModelUnavailable(err)) {
+              if (env.nodeEnv !== 'test') {
+                console.warn(`[AI] ${model} returned 503 on attempt ${attempt}; retrying in 1.5s`);
+              }
+              await sleep(1500);
+              continue;
+            }
+
+            if (hasNextModel && shouldFallbackModel(err)) {
+              if (env.nodeEnv !== 'test') {
+                console.warn(
+                  `[AI] ${model} failed (${err?.status || err?.statusCode || 'error'}); falling back to ${candidateModels[i + 1]}`
+                );
+              }
+              break;
+            }
+
+            throw err;
           }
-          throw err;
+        }
+
+        if (gotResponse) {
+          break;
         }
       }
     }
@@ -295,4 +322,3 @@ module.exports = {
   parseAndValidateItinerary,
   buildItineraryPrompt,
 };
-
