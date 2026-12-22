@@ -24,7 +24,7 @@ Return strictly valid JSON with NO markdown and NO extra commentary, matching th
           "timeSlot": "09:00 AM",
           "title": "Specific place or activity",
           "location": "Area or landmark",
-          "mode": "rail | road | walk | transit | other",
+          Use only one allowed mode value: "rail", "road", "walk", "transit", or "other". Do NOT use "flight", "train", "bus", "car", "auto", "cab", or "ferry" (map trains to "rail"; cars/cabs/autos to "road"; flights/buses/ferries/metro to "transit").,
           "estimatedCostINR": 500,
           "notes": "Brief practical tip"
         }
@@ -47,6 +47,82 @@ function stripCodeFences(rawText) {
     .replace(/\s*```$/, '')
     .trim();
 }
+const ALLOWED_MODES = new Set(['rail', 'road', 'walk', 'transit', 'other']);
+
+const MODE_SYNONYMS = {
+  // rail
+  train: 'rail',
+  trains: 'rail',
+  railway: 'rail',
+  railroad: 'rail',
+  express: 'rail',
+  // road
+  car: 'road',
+  cab: 'road',
+  taxi: 'road',
+  auto: 'road',
+  autorickshaw: 'road',
+  rickshaw: 'road',
+  drive: 'road',
+  driving: 'road',
+  bike: 'road',
+  scooter: 'road',
+  motorcycle: 'road',
+  // walk
+  walking: 'walk',
+  foot: 'walk',
+  'on foot': 'walk',
+  stroll: 'walk',
+  hike: 'walk',
+  trek: 'walk',
+  // transit
+  flight: 'transit',
+  fly: 'transit',
+  air: 'transit',
+  airplane: 'transit',
+  plane: 'transit',
+  bus: 'transit',
+  buses: 'transit',
+  metro: 'transit',
+  subway: 'transit',
+  tram: 'transit',
+  ferry: 'transit',
+  boat: 'transit',
+  ship: 'transit',
+  shuttle: 'transit',
+  'public transport': 'transit',
+  'public transit': 'transit',
+  // other
+  stay: 'other',
+  rest: 'other',
+  none: 'other',
+  local: 'other',
+};
+
+function normalizeItineraryModes(parsed) {
+  if (!parsed || !Array.isArray(parsed.days)) return parsed;
+
+  return {
+    ...parsed,
+    days: parsed.days.map((day) => {
+      if (!day || !Array.isArray(day.activities)) return day;
+      return {
+        ...day,
+        activities: day.activities.map((act) => {
+          if (!act || typeof act.mode !== 'string') return act;
+          const cleaned = act.mode.trim().toLowerCase();
+          if (ALLOWED_MODES.has(cleaned)) {
+            return { ...act, mode: cleaned };
+          }
+          if (MODE_SYNONYMS[cleaned]) {
+            return { ...act, mode: MODE_SYNONYMS[cleaned] };
+          }
+          return act;
+        }),
+      };
+    }),
+  };
+}
 
 function parseAndValidateItinerary(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) {
@@ -59,8 +135,8 @@ function parseAndValidateItinerary(rawText) {
   } catch {
     throw new AppError(502, 'AI_INVALID_RESPONSE', 'AI returned malformed JSON. Please retry or create a manual trip.');
   }
-
-  const validation = aiItinerarySchema.safeParse(parsed);
+  const normalized = normalizeItineraryModes(parsed);
+  const validation = aiItinerarySchema.safeParse(normalized);
   if (!validation.success) {
     const details = validation.error.issues.map((issue) => ({
       field: issue.path.join('.') || 'days',
@@ -219,3 +295,4 @@ module.exports = {
   parseAndValidateItinerary,
   buildItineraryPrompt,
 };
+
